@@ -3,7 +3,7 @@ import time
 import requests
 import yfinance as yf
 import pandas as pd
-import pandas_ta as ta
+import numpy as np
 from datetime import datetime
 import pytz
 
@@ -25,21 +25,52 @@ def get_data():
     df_m15 = yf.download(PAIR, period="2d", interval="15m", progress=False)
     return df_h1, df_m15
 
+def rsi_calc(series, length=14):
+    delta = series.diff()
+    gain = delta.where(delta > 0, 0)
+    loss = -delta.where(delta < 0, 0)
+    avg_gain = gain.ewm(com=length-1, min_periods=length).mean()
+    avg_loss = loss.ewm(com=length-1, min_periods=length).mean()
+    rs = avg_gain / avg_loss
+    return 100 - (100 / (1 + rs))
+
+def ema_calc(series, length):
+    return series.ewm(span=length, adjust=False).mean()
+
+def macd_calc(series):
+    ema12 = ema_calc(series, 12)
+    ema26 = ema_calc(series, 26)
+    macd = ema12 - ema26
+    signal = macd.ewm(span=9, adjust=False).mean()
+    return macd, signal
+
+def atr_calc(df, length=14):
+    high = df['High']
+    low = df['Low']
+    close = df['Close']
+    tr1 = high - low
+    tr2 = abs(high - close.shift())
+    tr3 = abs(low - close.shift())
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    return tr.ewm(alpha=1/length, adjust=False).mean()
+
 def calculate_vote(df):
     vote = 0
-    df['RSI'] = ta.rsi(df['Close'], length=14)
-    df['EMA20'] = ta.ema(df['Close'], length=20)
-    df['EMA50'] = ta.ema(df['Close'], length=50)
-    df['EMA200'] = ta.ema(df['Close'], length=200)
-    macd = ta.macd(df['Close'])
-    df['MACD'] = macd['MACD_12_26_9']
-    df['MACD_SIGNAL'] = macd['MACDs_12_26_9']
-    df['ATR'] = ta.atr(df['High'], df['Low'], df['Close'], length=14)
-    bb = ta.bbands(df['Close'], length=20)
-    df['BB_UP'] = bb['BBU_20_2.0']
-    df['BB_LOW'] = bb['BBL_20_2.0']
-    stoch = ta.stoch(df['High'], df['Low'], df['Close'])
-    df['STOCH_K'] = stoch['STOCHk_14_3_3']
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df['RSI'] = rsi_calc(df['Close'], 14)
+    df['EMA20'] = ema_calc(df['Close'], 20)
+    df['EMA50'] = ema_calc(df['Close'], 50)
+    df['EMA200'] = ema_calc(df['Close'], 200)
+    df['MACD'], df['MACD_SIGNAL'] = macd_calc(df['Close'])
+    df['ATR'] = atr_calc(df, 14)
+    df['BB_MID'] = df['Close'].rolling(20).mean()
+    df['BB_STD'] = df['Close'].rolling(20).std()
+    df['BB_UP'] = df['BB_MID'] + 2 * df['BB_STD']
+    df['BB_LOW'] = df['BB_MID'] - 2 * df['BB_STD']
+    low14 = df['Low'].rolling(14).min()
+    high14 = df['High'].rolling(14).max()
+    df['STOCH_K'] = 100 * (df['Close'] - low14) / (high14 - low14)
     last = df.iloc[-1]
     price = float(last['Close'])
     if last['RSI'] < 30: vote += 15
